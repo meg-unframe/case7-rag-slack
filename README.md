@@ -226,8 +226,9 @@ npm run eval:local -- --threshold=-1    # 回答の照合（数値・固有名�
 - [x] 段階3 作業1: デプロイ前の確認（Git 全履歴に認証情報なし、ブラウザ向けコードにサーバー専用の処理・秘密の値なし、gh ログイン済み）
 - [x] 段階3 作業2: 設定未完了時の扱い（`/api/ask` は 503、Slack は ACK した上で AI を呼ばずに DM で案内）
 - [x] 段階3 作業3 の準備（D5-B）: 配布データの文言をコード・テストから除き、ローカル専用ファイル（`data/`）へ移す。`npm run check:course-data` で確認
-- [ ] 段階3 作業3: GitHub の非公開リポジトリへ push（過去のコミットに配布データの文言が残るため、履歴の扱いを決めてから）
-- [ ] Vercel へのデプロイと環境変数の設定（Hobby・東京リージョン。プレビュー環境には環境変数を設定しない＝D6-A。`RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY` を含む）
+- [x] 段階3 作業3: GitHub の非公開リポジトリ `case7-rag-slack` へ push（2026-12-07。履歴を1つにまとめた `publish-main` を GitHub 側の `main` として push。下記「GitHub への反映」）
+- [x] デプロイ準備: `vercel.json` で関数を東京（`hnd1`）に固定（Supabase も ap-northeast-1）、`engines.node` を 24.x に
+- [ ] Vercel へのデプロイと環境変数の設定（Hobby。下記「Vercel へのデプロイ」の手順。プレビュー環境には環境変数を設定しない＝D6-A）
 - [ ] Supabase Auth: 新規サインアップを無効化、Site URL / Redirect URLs を Vercel のドメインに
 
 **対応フェーズ未確定（教材の要件として管理）**
@@ -245,7 +246,13 @@ npm run eval:local -- --threshold=-1    # 回答の照合（数値・固有名�
   - `data/config/boilerplate-patterns.json`（検索用チャンクから除外する定型文の照合パターン。`INGEST_BOILERPLATE_PATTERNS_FILE` で変更可）
   - これらが無い環境（clone 直後など）では、配布 PDF のテストはスキップし、定型文の除外は行わない。E2E は `data/docs/` の文書を部署で選び、期待値を取り込み結果から作る
 - [x] push 前に `npm run check:course-data` を実行する。配布データそのものから目印（日本語を含む連続8文字・ファイル名・タイトル・客先名・根拠の数値と英字の語）を作り、Git の管理対象のファイルと照合する（見つかれば終了コード 1。スクリプト自体には配布データの文言を含まない）
-- [ ] 過去のコミットには配布データの文言が残っている。push 前に履歴の扱い（そのまま／履歴を1つにまとめた新しいブランチを push など）を決める
+- [x] 過去のコミットには配布データの文言が残っているため、ローカルの `main` は push しない。GitHub には履歴を持たない `publish-main` だけを push する（下記）
+
+### GitHub への反映（`publish-main`）
+
+- GitHub（非公開）の `main` = ローカルの `publish-main`。ローカルの `main` や開発ブランチ・タグは push しない。
+- `main` の内容を反映するときは、`main` と同じ tree のコミットを `publish-main` の上に1件積む（作成者・コミッターは GitHub の noreply アドレス。メール非公開設定のため、個人のアドレスのコミットは push が拒否される）。
+- 反映前に `npm run check:course-data`（終了コード 0）と、`publish-main` と `main` の差分が 0 であることを確認し、`git push origin publish-main:main` で push する。
 
 ## セットアップ
 
@@ -254,6 +261,31 @@ cp .env.example .env.local      # 値を記入
 # Supabase SQL Editor で supabase/migrations/ の SQL を番号順に実行（0001 → 0002 → 0003 → 0004 → 0005 → 0006）
 npm run check:env               # 環境変数とテーブルの確認（値は表示しない）
 ```
+
+## Vercel へのデプロイ
+
+GitHub 連携（`meg-unframe/case7-rag-slack` の `main`）からだけデプロイする。手元のフォルダを Vercel CLI でアップロードする方法は使わない（`data/` や `.env.local` が送られないようにするため）。
+
+- プラン: Hobby（個人・非商用）。関数のリージョン: 東京 `hnd1`（`vercel.json`。Supabase も ap-northeast-1）。Node.js 24.x（`package.json` の `engines`）
+- Vercel の GitHub 連携は「Only select repositories」でこのリポジトリだけを許可する
+- Framework は Next.js、Root Directory は `./`
+- 環境変数は **Production 環境だけ** に設定する（Preview・Development には設定しない＝D6-A）。秘密の値は「Sensitive」にする。値は管理画面で入力し、README やコードに書かない
+
+| 変数 | 最初のデプロイ | 備考 |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | 設定する | ビルド時にブラウザ向けコードへ埋め込まれる（変更したら再デプロイ） |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | 設定する | 同上 |
+| `SUPABASE_SECRET_KEY` | 設定する（Sensitive） | サーバーのみ |
+| `RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY` | 設定する（5 / 100） | 省略時も同じ値 |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | 設定しない | 外部送信の承認後（D1）。未設定の間 `/api/ask` は 503（`not_configured`）、Slack は DM で「設定未完了」を案内 |
+| `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` | 設定しない | Slack アプリの設定と合わせて後で。未設定の間 `/api/slack/events` は 503 |
+| SharePoint・`CRON_SECRET`・`INGEST_*` | 設定しない | Vercel では使わない（取り込みはローカルの CLI） |
+
+デプロイ後の確認（読み取りのみ）:
+1. ログイン画面が表示される。未ログインで検索画面・`/api/ask` を開くとログインへ誘導または 401
+2. ログイン後の `/api/ask` が 503（`not_configured`）。応答に設定名が含まれない
+3. Vercel のログに認証情報の値が出ていない。ブラウザ向けのコードに秘密の値が含まれない
+4. Supabase Auth: 新規サインアップを無効化し、Site URL / Redirect URLs を Vercel の本番ドメインにする
 
 ## 設計メモ
 
