@@ -8,11 +8,11 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
 |---|---|---|
 | 1. 基盤構築 | スキーマ・6部署RLS・検索RPC・監査ログ基盤・環境変数・テキスト正規化 | ✅ 完了（本番: 0001 / 0002 適用・検証済み） |
 | 2. PDF／Word取り込み・セクション単位チャンキング | 抽出・チャンキング・出典/ページ/部署の保持・保存処理 | ✅ 完了（ローカル検証済み、本番: 0003 適用・検証済み） |
-| 3. バッチ取り込み・Embedding生成 | 本番への一括取り込み・1536次元Embedding生成・取り込み後の確認 | 🔧 実装・ローカル検証済み（ダミーEmbedding）／外部送信の可否確認待ち・本番未実施 |
-| 4. RLS付き検索・Claudeによる出典付き回答 | ベクトル検索・出典付き回答・該当なし応答・Web詳細検索・監査ログ | 🔧 ローカル実装・検証済み（疑似Claude・ダミーEmbedding）／0004 本番未適用 |
-| 5. Slackボット連携 | Slack Events API・3秒ルール対応の非同期処理・再送の重複排除 | 🔧 ローカル実装・検証済み（疑似Slack・疑似Claude・ダミーEmbedding）／0005 本番未適用・Slack アプリ未作成 |
+| 3. バッチ取り込み・Embedding生成 | 本番への一括取り込み・1536次元Embedding生成・取り込み後の確認 | ✅ 完了（2026-12-08 本番取り込み: 4文書・20チャンク・失敗0、verify:ingest 12/12） |
+| 4. RLS付き検索・Claudeによる出典付き回答 | ベクトル検索・出典付き回答・該当なし応答・Web詳細検索・監査ログ | 🔧 ローカル実装・検証済み（疑似Claude・ダミーEmbedding）／0004 本番適用済み／本番の回答は外部 AI のキー未設定のため未稼働 |
+| 5. Slackボット連携 | Slack Events API・3秒ルール対応の非同期処理・再送の重複排除 | 🔧 ローカル実装・検証済み（疑似Slack・疑似Claude・ダミーEmbedding）／0005 本番適用済み・Slack アプリ未作成 |
 | 6. Recall@5（80％以上）・権限検証 | CSV全12問・Recall@5・他部署非表示・根拠なし回答なし | 🔧 段階A（評価の仕組み・漏洩検証）ローカル完了／段階B（実API）未実施 |
-| 7. 本番デプロイ | Vercel へのデプロイ | 🔧 段階1（本番 DB を最新化）完了／段階2（利用回数の制限）完了（0006 本番適用済み） |
+| 7. 本番デプロイ | Vercel へのデプロイ | 🔧 段階1（本番 DB を最新化）・段階2（利用回数の制限、0006 本番適用済み）完了／段階3: GitHub（非公開）へ push、Vercel へデプロイ済み（外部 AI・Slack の環境変数は未設定） |
 
 ### 教材要件の管理表（実装漏れ防止）
 
@@ -22,12 +22,12 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
 |---|---|---|
 | PDF／Word取り込み | 2 | ✅ ローカル検証済み |
 | セクション単位のインテリジェントチャンキング | 2 | ✅ ローカル検証済み |
-| 1536次元のEmbedding | 3 | ⏳ API 接続と1536次元の応答のみ確認済み（2026-12-03、1件・5トークン）。配布PDFの外部送信は可否確認待ち |
+| 1536次元のEmbedding | 3 | ✅ 本番で生成済み（2026-12-08、`text-embedding-3-small`・1536次元・20チャンク） |
 | 同時5リクエストの並列処理（教材 Step 3） | 3 | ✅ ローカル検証済み |
 | 失敗時の指数バックオフ 1秒・2秒・4秒（教材 Step 3） | 3 | ✅ ローカル検証済み（Embedding・Supabase 保存の両方） |
 | 取り込み進捗の記録・途中からの再開（教材 Step 3） | 3 | ✅ ローカル検証済み（案A: マイグレーションなし） |
 | Web詳細検索 | 4 | 🔧 部署・作成年・客先での絞り込み（BM25 は対象外）。ローカル検証済み |
-| 部署別RLSによるアクセス制御（6部署） | 1（基盤）／6（本番実データでの検証） | ✅ 基盤・ローカル検証済み／⏳ 本番実データ未検証 |
+| 部署別RLSによるアクセス制御（6部署） | 1（基盤）／6（本番実データでの検証） | ✅ 基盤・ローカル検証済み／🔧 本番実データ: 未認証で読めないこと（verify:ingest C12）と、IT 所属のテストユーザーに IT 部の文書だけが見えること（画面の絞り込み）を確認。質問・回答での検証はフェーズ6 段階B |
 | ベクトル検索と出典付きAI回答 | 4 | 🔧 ローカル検証済み（疑似Claude）。実モデルでの品質は未検証 |
 | 該当文書がない場合の適切な回答 | 4（実装）／6（検証） | 🔧 実装済み（しきい値・出典なしの2段階）。しきい値は実Embeddingで要調整 |
 | Slackの3秒ルールに対応した非同期処理 | 5 | 🔧 署名検証・重複防止・ACK 後に after() で処理（ローカル検証済み） |
@@ -189,11 +189,14 @@ npm run eval:local -- --threshold=-1    # 回答の照合（数値・固有名�
 ### フェーズ3以降の残作業
 
 **フェーズ3: バッチ取り込み・Embedding生成**
-- [ ] **配布PDFを外部API（OpenAI）へ送信してよいかの確認**（教材に明示的な許可が見当たらない。確認できるまで実Embeddingは生成しない）
-- [ ] サンプルPDF4件の本番取り込み（`npm run ingest -- --target prod --confirm-prod data/docs`、約20チャンク・Embedding 費用1円未満、要承認）
-- [x] 取り込み後の本番検証スクリプト（`scripts/verify-ingest.mts`、読み取り専用）の実装（ローカルで検証済み、本番では未実行）
-- [ ] 本番取り込み後に `npm run verify:ingest -- --target prod data/docs` で12項目を確認
-- [ ] 取り込み後の確認（4文書・20チャンク・部署・ページ・`ingestion_runs`・`audit_logs`）
+- [x] 配布PDFを外部API（OpenAI）へ送信してよいかの確認（2026-12-08、教材 Step 3「4. 初回バッチ取り込み」に Embedding API の利用が明記されていることを確認し、承認のうえ実施）
+- [x] サンプルPDF4件の本番取り込み（2026-12-08、`npm run ingest -- --target prod --confirm-prod data/docs` を1回実行）
+  - 対象 4 / 取り込み 4 / スキップ 0 / 失敗 0、チャンク 20（各文書 5）、並列 5、`text-embedding-3-small`
+  - 事前確認: `git status` クリーン、`ingest:dry` で 4文書・20チャンク、`check:env` で本番が空（documents / chunks / audit_logs / ingestion_runs すべて 0件）
+- [x] 取り込み後の本番検証スクリプト（`scripts/verify-ingest.mts`、読み取り専用）の実装
+- [x] 本番取り込み後に `npm run verify:ingest -- --target prod data/docs` で12項目を確認（2026-12-08、成功 12 / 失敗 0 / 警告 0）
+- [x] 取り込み後の確認（4文書・20チャンク・部署・ページ・メタデータ・1536次元・`ingestion_runs`・`audit_logs`・未認証での遮断。verify:ingest C01〜C12）
+- [x] 本番画面での部署別の閲覧確認（2026-12-08、IT 所属のテストユーザーの絞り込み候補が IT 部の文書の部署・作成年・客先だけ）
 
 **フェーズ4: RLS付き検索・Claudeによる出典付き回答**
 - [x] ローカル実装・検証（疑似Claude・ダミーEmbedding）
@@ -228,7 +231,8 @@ npm run eval:local -- --threshold=-1    # 回答の照合（数値・固有名�
 - [x] 段階3 作業3 の準備（D5-B）: 配布データの文言をコード・テストから除き、ローカル専用ファイル（`data/`）へ移す。`npm run check:course-data` で確認
 - [x] 段階3 作業3: GitHub の非公開リポジトリ `case7-rag-slack` へ push（2026-12-07。履歴を1つにまとめた `publish-main` を GitHub 側の `main` として push。下記「GitHub への反映」）
 - [x] デプロイ準備: `vercel.json` で関数を東京（`hnd1`）に固定（Supabase も ap-northeast-1）、`engines.node` を 24.x に
-- [ ] Vercel へのデプロイと環境変数の設定（Hobby。下記「Vercel へのデプロイ」の手順。プレビュー環境には環境変数を設定しない＝D6-A）
+- [x] Vercel へのデプロイと環境変数の設定（2026-12-08、Hobby・東京 hnd1・Node 24.x。Production のみに Supabase 3つと利用回数の制限 2つ。外部 AI・Slack は未設定）
+- [x] 本番でのログインと所属部署の表示（テストユーザー1名、IT・member）
 - [ ] Supabase Auth: 新規サインアップを無効化、Site URL / Redirect URLs を Vercel のドメインに
 
 **対応フェーズ未確定（教材の要件として管理）**
