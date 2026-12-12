@@ -4,21 +4,24 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
 
 ## 提出時点の状態（2026-12-12、最新デプロイ後に本番で確認）
 
-Microsoft 365 は契約せずに提出する。そのため SharePoint は実環境に接続しておらず、Cron の自動実行も設定していない。
+Microsoft 365 は契約せずに提出する。そのため SharePoint は実環境に接続していない。Cron はスケジュールを登録して起動・認証まで本番で検証したが、
+定刻の自動実行はまだ発生しておらず（初回は 2027-01-01 の日本時間9時台）、SharePoint の設定が無いため取り込みは行われない（503 で安全に停止する）。
 
 | 区分 | 項目 | 根拠 |
 |---|---|---|
-| ✅ **本番で検証済み** | Web 検索と出典付き AI 回答 | 本番で回答・出典表示を確認（2026-12-08、2026-12-12 の最新デプロイ後も確認） |
-| ✅ 本番で検証済み | Slack 連携（DM・チャンネルでのメンション・スレッドの会話履歴） | 2026-12-11 に本番で確認、2026-12-12 の最新デプロイ後も DM の回答を確認 |
+| ✅ **本番で検証済み** | Web 検索と出典付き AI 回答 | 本番で回答・出典表示を確認（2026-12-08。2026-12-12 の最終検証で出典2件の回答を確認） |
+| ✅ 本番で検証済み | Slack 連携（DM・チャンネルでのメンション・スレッドの会話履歴） | 2026-12-11 に本番で確認。2026-12-12 の最終検証で DM の回答（出典3件）を確認 |
 | ✅ 本番で検証済み | 部署ごとの閲覧制限（他部署の文書が検索結果・回答に出ない） | 本番の画面の絞り込み・Web・Slack で確認、未認証は読めない（verify:ingest C12） |
 | ✅ 本番で検証済み | 根拠のない回答をしない（「該当なし」） | 本番の Slack で確認、段階B3 で 8件 / 8件 |
 | ✅ 本番で検証済み | 文書の取り込み（PDF 4件・20チャンク・1536次元） | 本番取り込み後の verify:ingest 12項目すべて成功 |
 | ✅ 本番で検証済み | 利用回数の制限・設定未完了時の扱い | 0006 本番適用・適用前後の確認、本番の設定エラー（rag）を解消して動作確認 |
-| ✅ 検証済み（ローカル・実モデル） | Recall@5 80％以上（配布 CSV 全12問） | 段階B: Recall@5 100%・1位正解率 100%・情報漏洩 0件 / 56件 |
+| ✅ 検証済み（ローカル・実モデル） | Recall@5 80％以上（配布 CSV 全12問） | 段階B: Recall@5 100%（合格基準 80%以上）・1位正解率 100%・該当なし 8件 / 8件・情報漏洩 0件 / 56件 |
+| ✅ 本番で検証済み | Cron のスケジュール登録・有効化と `CRON_SECRET` による認証 | 下記「最終検証（2026-12-12）」: 登録・有効化を確認、正しい認証情報で 503（設定不足で安全に停止）、認証情報なし・不正は 401、既存データ 6項目に変化なし |
 | 🔧 **実装済み・ローカルのみ検証** | SharePoint の差分取り込み（Graph クライアント・二重登録の防止・定型文パターンの環境変数・verify:ingest `--source`） | 疑似 Graph と Docker DB で検証（単体テスト・E2E 12件すべて成功） |
-| 🔧 実装済み・ローカルのみ検証 | Cron の受け口 `/api/cron/ingest`（秘密の値の確認・実行時間の上限対策） | 単体テスト・E2E で検証。本番では `CRON_SECRET` 未設定のため 503 を返すだけ |
+| 🔧 実装済み・ローカルのみ検証 | Cron からの取り込み処理（受け口から差分取り込みまで・実行時間の上限対策） | 単体テスト・E2E で検証。本番では SharePoint の設定が無いため、認証を通過した後に 503 で停止する |
 | ⏳ **未検証** | SharePoint の実環境（Microsoft 365 テナント）への接続 | テナント未用意 |
-| ⏳ 未検証・未設定 | Cron の自動実行（`vercel.json` の `crons`・本番の環境変数） | 未設定 |
+| ⏳ **未検証** | Cron の定刻の自動実行 | スケジュール（毎月1日 0:00 UTC = 日本時間9時）は登録済みだが、初回の実行日（2027-01-01）前のため未発生。Vercel の画面からの手動実行も確認できなかった |
+| ⏳ 未検証 | SharePoint 実環境からの取り込み（本番 DB への書き込み・`verify:ingest --source sharepoint`） | テナント未用意のため未実施 |
 | ⏳ 未確定 | Slack の全リクエストの応答時間と再送の有無 | メンションの HTTP 応答 2.7秒は確認済み。それ以外は未確定（再送されても二重処理はしない） |
 | ❌ **未実装**（方針未決定） | 機密文書の管理（管理画面からの機密扱いの変更）と機密文書の閲覧権限 | 下記「機密文書ガバナンス」の未確定事項 |
 | ❌ 未実装（方針未決定） | ハード削除（文書・チャンク・SharePoint の元ファイル）と監査ログの redact | 同上 |
@@ -34,7 +37,7 @@ Microsoft 365 は契約せずに提出する。そのため SharePoint は実環
 | 4. RLS付き検索・Claudeによる出典付き回答 | ベクトル検索・出典付き回答・該当なし応答・Web詳細検索・監査ログ | ✅ 完了（0004 本番適用済み。2026-12-08 に本番で AI 回答・出典表示・他部署の遮断を確認） |
 | 5. Slackボット連携 | Slack Events API・3秒ルール対応の非同期処理・再送の重複排除 | ✅ 完了（2026-12-11 本番で DM・メンション・他部署の遮断・スレッドの会話履歴を確認。3秒 ACK は一部未確定） |
 | 6. Recall@5（80％以上）・権限検証 | CSV全12問・Recall@5・他部署非表示・根拠なし回答なし | ✅ 完了（2026-12-08 段階B: Recall@5 100%・1位正解率 100%・該当なし 8/8・情報漏洩 0/56、本番で回答・出典・他部署の遮断を確認） |
-| 7. 本番デプロイ | Vercel へのデプロイ | ✅ 完了（本番 DB の最新化・利用回数の制限・GitHub（非公開）・Vercel。外部 AI・Slack の環境変数は設定済み。SharePoint・Cron の環境変数と `crons` は未設定） |
+| 7. 本番デプロイ | Vercel へのデプロイ | ✅ 完了（本番 DB の最新化・利用回数の制限・GitHub（非公開）・Vercel。外部 AI・Slack の環境変数は設定済み。Cron のスケジュールと `CRON_SECRET` は設定済み（2026-12-12）。SharePoint の環境変数は未設定） |
 
 ### 教材要件の管理表（実装漏れ防止）
 
@@ -54,7 +57,7 @@ Microsoft 365 は契約せずに提出する。そのため SharePoint は実環
 | 該当文書がない場合の適切な回答 | 4（実装）／6（検証） | ✅ 段階B3 で 8/8（しきい値 0.30。類似度だけでは分離できず、出典なしの判定が有効に働くことを確認） |
 | Slackの3秒ルールに対応した非同期処理 | 5 | 🔧 署名検証・重複防止・ACK 後に after() で処理（ローカル検証済み） |
 | 監査ログの記録 | 基盤=1、取り込み=2、検索・回答=4（Slack 経路は5） | 🔧 検索と検索ログは同一トランザクション、回答ログ保存失敗時は回答しない（ローカル検証済み） |
-| 定期取り込みとCron設定 | MVP（2026-12-11 方針確認。月1回） | 🔧 受け口 `/api/cron/ingest` をローカル実装・検証済み／⏳ **自動実行は未設定・本番未検証**（`crons`・`CRON_SECRET` 未設定） |
+| 定期取り込みとCron設定 | MVP（2026-12-11 方針確認。月1回） | ✅ Cron の設定（`vercel.json` の `crons`・`CRON_SECRET`）と起動・認証を本番で検証済み（2026-12-12）／⏳ **定刻の自動実行と SharePoint からの実際の取り込みは未検証** |
 | SharePoint連携 | MVP（2026-12-11 方針確認） | 🔧 差分取り込みを疑似 Graph でローカル実装・検証済み／⏳ **実環境は未検証**（Microsoft 365 は契約せず提出） |
 | 機密文書管理（管理画面からの機密扱い変更） | **未確定** | ❌ 未実装（閲覧権限の方針が未確定。下記「機密文書ガバナンス」） |
 | ハード削除（文書・チャンク削除、SharePoint元ファイル削除、監査ログの redact） | **未確定** | ❌ 未実装 |
@@ -212,7 +215,8 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 
 ### SharePoint 連携・月次 Cron（2026-12-11〜12、ローカル実装・検証。**実環境・本番は未検証**）
 
-提出時点では Microsoft 365 を契約していないため、実環境（テナント）への接続・本番での取り込み・Cron の自動実行は行っていない。
+提出時点では Microsoft 365 を契約していないため、実環境（テナント）への接続と本番での取り込みは行っていない。Cron のスケジュールは登録済み（2026-12-12）で、
+起動・認証は本番で検証したが、定刻の自動実行は未発生（未検証）。
 
 **実装済み（ローカル検証済み）**
 - **Cron の受け口** `GET /api/cron/ingest`（`src/app/api/cron/ingest/route.ts`、`src/lib/cron/`）:
@@ -255,17 +259,36 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 
 **本番環境での未確認項目**
 - 本物の Microsoft 365 テナントでの Graph への接続（トークン取得・一覧・ダウンロード）。
-- Vercel 上での Cron の実行（スケジュール未設定）と、関数の実行時間。
+- Cron の定刻の自動実行（スケジュールは登録済み。初回は 2027-01-01 の日本時間9時台）と、取り込みを伴う場合の関数の実行時間。
 - 本番 DB への SharePoint からの取り込みと `verify:ingest --source sharepoint`。
 - Vercel 上での定型文の除外（`INGEST_BOILERPLATE_PATTERNS`）。
 
 **残りの設定手順（提出時点では未実施。Microsoft 365 のテナントを用意した場合の手順）**
 1. 決定: SharePoint のテスト環境（S1）、取り込む場所（S3）、配布 PDF を Microsoft に置いてよいか（S4、外部送信の承認）、部署の決め方（S6）、削除の扱い（S7）、Cron の日時（C2、月1回）。
 2. Microsoft Entra ID にアプリを登録（読み取りのみの権限、管理者の同意）し、クライアントシークレットを発行（S2）。
-3. Vercel の Production に `CRON_SECRET`（16文字以上）、`MS_TENANT_ID` / `MS_CLIENT_ID` / `MS_CLIENT_SECRET`、`SHAREPOINT_SITE_ID` / `SHAREPOINT_DRIVE_ID`（必要なら `SHAREPOINT_FOLDER_PATH`）、
-   `INGEST_BOILERPLATE_PATTERNS` を設定（C5。Sensitive、Preview には設定しない）。
-4. `vercel.json` に `crons`（月1回）を追加してデプロイ。
+3. Vercel の Production に `MS_TENANT_ID` / `MS_CLIENT_ID` / `MS_CLIENT_SECRET`、`SHAREPOINT_SITE_ID` / `SHAREPOINT_DRIVE_ID`（必要なら `SHAREPOINT_FOLDER_PATH`）、
+   `INGEST_BOILERPLATE_PATTERNS` を設定（C5。Sensitive、Preview には設定しない）。`CRON_SECRET` は設定済み（2026-12-12）。
+4. （完了: `vercel.json` の `crons` は 2026-12-12 に追加・デプロイ済み）
 5. 本番で受け口を手動で1回実行し、応答の件数・Vercel のログ・`npm run verify:ingest -- --target prod --source sharepoint` を確認。
+
+### 最終検証（2026-12-12）
+
+最新コミット（Cron のスケジュール設定）の本番デプロイ後に確認した。
+
+| 確認 | 方法 | 結果 |
+|---|---|---|
+| Cron のスケジュール登録・有効化 | Vercel の Cron Jobs | ✅ `/api/cron/ingest`（`0 0 1 * *` = 毎月1日 日本時間9時）が Active |
+| 正しい認証情報（`CRON_SECRET`）での呼び出し | 本番 URL に直接リクエスト（秘密の値は画面・履歴・引数に残さない方法で入力） | ✅ HTTP 503 `not_configured`（認証を通過し、SharePoint の設定不足で取り込みをせず安全に停止） |
+| 認証情報なし・不正な認証情報（誤った値・Bearer 以外の形式） | 本番 URL に直接リクエスト | ✅ いずれも HTTP 401 `unauthorized` |
+| 既存データへの影響 | 呼び出しの前後で件数を読み取り専用で比較（`ingestion_runs` 全体・Cron 分、`audit_logs` の Cron 分・取り込み分、`documents`、`chunks`） | ✅ 6項目すべて変化なし |
+| Web 検索 | 本番でログインして質問 | ✅ 正常動作、出典2件 |
+| Slack DM | 本番のボットに DM で質問 | ✅ 正常動作、出典3件 |
+| Recall@5（配布 CSV 全12問） | フェーズ6 段階B の評価結果（`reports/` は Git 管理外） | ✅ 100%（合格基準 80%以上） |
+
+**未検証（提出時点）**
+- Cron の**定刻の自動実行**: スケジュールは登録済みだが、初回の実行日（2027-01-01 の日本時間9時台）前のため未発生。Vercel の画面からの手動実行も確認できなかったため、
+  起動・認証は本番 URL への直接リクエストで検証した。定刻に実行された場合も、SharePoint の設定が無いため 503 で停止する見込み。
+- **SharePoint 実環境での取り込み**: Microsoft 365 を契約していないため未実施（取り込み処理は疑似 Graph と Docker DB で検証済み）。
 
 ### フェーズ7 段階2: 利用回数の制限（2026-12-06、ローカル検証）
 
@@ -359,7 +382,7 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 - [x] 段階3 作業3 の準備（D5-B）: 配布データの文言をコード・テストから除き、ローカル専用ファイル（`data/`）へ移す。`npm run check:course-data` で確認
 - [x] 段階3 作業3: GitHub の非公開リポジトリ `case7-rag-slack` へ push（2026-12-07。履歴を1つにまとめた `publish-main` を GitHub 側の `main` として push。下記「GitHub への反映」）
 - [x] デプロイ準備: `vercel.json` で関数を東京（`hnd1`）に固定（Supabase も ap-northeast-1）、`engines.node` を 24.x に
-- [x] Vercel へのデプロイと環境変数の設定（2026-12-08、Hobby・東京 hnd1・Node 24.x。Production のみ。現在は Supabase 3つ・`OPENAI_API_KEY`・`ANTHROPIC_API_KEY`・Slack 2つ（2026-12-11 追加）。`RAG_*` は登録せずコードの初期値を使用。SharePoint・Cron は未設定）
+- [x] Vercel へのデプロイと環境変数の設定（2026-12-08、Hobby・東京 hnd1・Node 24.x。Production のみ。現在は Supabase 3つ・`OPENAI_API_KEY`・`ANTHROPIC_API_KEY`・Slack 2つ（2026-12-11 追加）。`RAG_*` は登録せずコードの初期値を使用。`CRON_SECRET` は 2026-12-12 に追加。SharePoint は未設定）
 - [x] 本番でのログインと所属部署の表示（テストユーザー1名、IT・member）
 - [x] Supabase Auth: 新規サインアップを無効化、Site URL / Redirect URLs を Vercel のドメインに
 - [x] Supabase の secret key を再発行し、旧キーを削除（2026-12-08。`.env.local`・Vercel を更新、`check:env` で接続確認）
@@ -368,7 +391,9 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 **SharePoint連携・月次 Cron（MVP。詳細は上記「SharePoint 連携・月次 Cron」）**
 - [x] Cron の受け口・実行時間の対策・Graph クライアント・差分取り込み・二重登録の防止・定型文パターンの環境変数・verify:ingest `--source`（ローカル実装・検証）
 - [ ] 決定事項（S1・S3・S4・S6・S7・C2）
-- [ ] Entra ID のアプリ登録と Vercel の環境変数（S2・C5）、`vercel.json` の `crons`
+- [x] `vercel.json` の `crons`（毎月1日 日本時間9時）と `CRON_SECRET` の設定、本番での起動・認証の検証（2026-12-12）
+- [ ] Entra ID のアプリ登録と SharePoint 関連の Vercel の環境変数（S2・C5）
+- [ ] Cron の定刻の自動実行の確認（初回 2027-01-01）
 - [ ] 本物のテナント・本番での確認
 
 **対応フェーズ未確定（教材の要件として管理）**
@@ -417,7 +442,8 @@ GitHub 連携（`meg-unframe/case7-rag-slack` の `main`）からだけデプロ
 | `RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY` | 設定しない（コードの初期値 5 / 100 を使う） | 登録する場合は半角の整数のみ（空の値・全角・単位付きは `/api/ask` が 503 になる） |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | 設定しない（承認後の 2026-12-08 に設定済み、Sensitive） | 未設定の間 `/api/ask` は 503（`not_configured`）、Slack は DM で「設定未完了」を案内 |
 | `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` | 設定しない（2026-12-11 に設定済み、Sensitive） | 未設定の間 `/api/slack/events` は 503 |
-| `CRON_SECRET`・`MS_*`・`SHAREPOINT_*`・`INGEST_BOILERPLATE_PATTERNS` | 設定しない（**未設定**） | SharePoint 連携・Cron を本番で使うときに設定。未設定の間 `/api/cron/ingest` は 503 |
+| `CRON_SECRET` | 設定しない（2026-12-12 に設定済み、Sensitive） | Vercel Cron が `Authorization: Bearer` に付けて呼ぶ。未設定の間 `/api/cron/ingest` は 503 |
+| `MS_*`・`SHAREPOINT_*`・`INGEST_BOILERPLATE_PATTERNS` | 設定しない（**未設定**） | SharePoint 連携を本番で使うときに設定。未設定の間 `/api/cron/ingest` は認証の後に 503 |
 
 デプロイ後の確認（読み取りのみ）:
 1. ログイン画面が表示される。未ログインで検索画面・`/api/ask` を開くとログインへ誘導または 401
