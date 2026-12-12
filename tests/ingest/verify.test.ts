@@ -122,3 +122,57 @@ describe("verifyIngest", () => {
     expect(r.filter((x) => x.level === "fail")).toHaveLength(0);
   });
 });
+
+describe("verifyIngest の取り込み元（--source）", () => {
+  /** 手元から取り込んだ2件に加えて、a.docx と同じ内容を SharePoint から取り込んだ1件と、Cron の実行履歴を混ぜる */
+  async function mixed() {
+    const f = await fixture();
+    const a = f.docs[0];
+    const sp: DocRow = { ...a, id: "sp-0", source_key: "sharepoint:item-0", source_url: "https://example.sharepoint.com/a.docx", source_modified_at: "2026-12-01T00:00:00Z" };
+    f.docs.push(sp);
+    f.chunks.push(...f.chunks.filter((c) => c.document_id === a.id).map((c) => ({ ...c, document_id: sp.id })));
+    // 最新の実行は SharePoint（失敗）。手元の確認には影響させない
+    f.runs.unshift({ id: "run-sp", source: "sharepoint", status: "failed", started_at: "2026-12-04T11:30:00Z", docs_seen: 1, docs_ingested: 1, docs_skipped: 0, docs_failed: 1, error: null });
+    f.runs[1].source = "local";
+    f.audits.push({ action: "ingest", document_ids: [sp.id], metadata: { run_id: "run-sp", source_key: sp.source_key } });
+    return f;
+  }
+  const runAs = (f: Fx, source: "local" | "sharepoint", expected = f.expected) =>
+    verifyIngest(readerOf(f), expected, { expectModel: "fake-hash-1536", now: () => NOW, source });
+
+  it("local（既定）: SharePoint の文書・実行履歴は対象外。従来どおり全項目が成功し、警告も出ない", async () => {
+    const f = await mixed();
+    const r = await runAs(f, "local");
+    expect(r.filter((x) => x.level !== "pass").map((x) => x.id)).toEqual([]);
+    expect(r.map((x) => x.id)).not.toContain("C13");
+    // 既定値（source 省略）も同じ
+    expect((await run(f)).filter((x) => x.level !== "pass")).toEqual([]);
+  });
+
+  it("sharepoint: 手元のファイルと内容（content_hash）で照合し、SharePoint の実行履歴だけを見る", async () => {
+    const f = await mixed();
+    const r = await runAs(f, "sharepoint", [f.expected[0]]);
+    const byId = Object.fromEntries(r.map((x) => [x.id, x]));
+    expect(byId.C01.level).toBe("pass"); // ファイル名（a.docx）と source_key（sharepoint:item-0）が違っても内容で一致
+    expect(byId.C05.level).toBe("pass");
+    expect(byId.C13.level).toBe("pass");
+    expect(byId.C10.level).toBe("fail"); // SharePoint の最新の実行が失敗している
+    expect(byId.C10.title).toContain("sharepoint");
+  });
+
+  it("sharepoint: 手元に無い文書は構造の確認だけ（C02 は警告）。出典 URL・更新日時が無ければ C13 が失敗", async () => {
+    const f = await mixed();
+    f.runs[0] = { ...f.runs[0], status: "succeeded", docs_failed: 0 };
+    f.docs.find((d) => d.id === "sp-0")!.source_url = null;
+    const r = await runAs(f, "sharepoint", []);
+    const level = Object.fromEntries(r.map((x) => [x.id, x.level]));
+    expect(level).toMatchObject({ C01: "pass", C02: "warn", C07: "pass", C09: "pass", C10: "pass", C13: "fail" });
+  });
+
+  it("sharepoint: 手元に無い文書でも、チャンクの部署が文書と食い違えば C03 が失敗", async () => {
+    const f = await mixed();
+    f.chunks.find((c) => c.document_id === "sp-0")!.department_code = "sales";
+    const r = await runAs(f, "sharepoint", []);
+    expect(r.find((x) => x.id === "C03")!.level).toBe("fail");
+  });
+});

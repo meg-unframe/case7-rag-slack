@@ -32,6 +32,8 @@ const schemas = {
     MS_CLIENT_SECRET: nonEmpty,
     SHAREPOINT_SITE_ID: nonEmpty,
     SHAREPOINT_DRIVE_ID: nonEmpty,
+    // 取り込むフォルダ（ドライブのルートからのパス。例: "/取り込み"）。省略時はドライブ全体
+    SHAREPOINT_FOLDER_PATH: z.string().trim().optional(),
   }),
   cron: z.object({
     CRON_SECRET: z.string().min(16, "CRON_SECRET は16文字以上"),

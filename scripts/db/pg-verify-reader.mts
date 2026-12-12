@@ -18,7 +18,7 @@ export class PgVerifyReader implements VerifyReader {
   }
 
   async documents() {
-    return (await this.pool.query("select id, source_key, department_code, title, source_type, chunk_count, content_hash, metadata from public.documents")).rows;
+    return (await this.pool.query("select id, source_key, department_code, title, source_type, chunk_count, content_hash, metadata, source_url, to_json(source_modified_at) #>> '{}' as source_modified_at from public.documents")).rows;
   }
 
   async chunks() {
@@ -30,7 +30,7 @@ export class PgVerifyReader implements VerifyReader {
 
   async runs(limit: number) {
     const { rows } = await this.pool.query(
-      "select id, status, to_json(started_at) #>> '{}' as started_at, docs_seen, docs_ingested, docs_skipped, docs_failed, error from public.ingestion_runs r order by r.started_at desc limit $1",
+      "select id, source, status, to_json(started_at) #>> '{}' as started_at, docs_seen, docs_ingested, docs_skipped, docs_failed, error from public.ingestion_runs r order by r.started_at desc limit $1",
       [limit],
     );
     return rows;

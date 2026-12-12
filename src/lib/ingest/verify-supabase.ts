@@ -26,7 +26,7 @@ export class SupabaseVerifyReader implements VerifyReader {
   }
 
   documents() {
-    return this.all<DocRow>("documents", "id,source_key,department_code,title,source_type,chunk_count,content_hash,metadata");
+    return this.all<DocRow>("documents", "id,source_key,department_code,title,source_type,chunk_count,content_hash,metadata,source_url,source_modified_at");
   }
 
   async chunks() {
@@ -41,7 +41,7 @@ export class SupabaseVerifyReader implements VerifyReader {
   runs(limit: number) {
     return this.all<RunRow>(
       "ingestion_runs",
-      "id,status,started_at,docs_seen,docs_ingested,docs_skipped,docs_failed,error",
+      "id,source,status,started_at,docs_seen,docs_ingested,docs_skipped,docs_failed,error",
       { column: "started_at", ascending: false },
       limit,
     );

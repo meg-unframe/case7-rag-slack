@@ -27,6 +27,10 @@ export class MemoryStore implements IngestStore {
     if (this.crashOn.has(k)) throw new Error(`simulated crash at ${k}`);
     return this.docs.get(k)?.doc.content_hash ?? null;
   }
+  async findOtherByContentHash(contentHash: string, exceptSourceKey: string) {
+    const hit = [...this.docs.values()].filter((x) => x.doc.content_hash === contentHash && x.doc.source_key !== exceptSourceKey).sort((a, b) => a.doc.source_key.localeCompare(b.doc.source_key))[0];
+    return hit ? { id: hit.id, source_key: hit.doc.source_key } : null;
+  }
   async replaceDocument(doc: DocumentRecord, chunks: ChunkRecord[]) {
     this.replaceCalls++;
     const id = this.docs.get(doc.source_key)?.id ?? `doc-${this.docs.size + 1}`;

@@ -1,9 +1,9 @@
 // ローカル検証用: Docker の素の Postgres に直接つなぐ IngestStore。
 // 本番と同じ replace_document 関数を呼ぶので、保存処理の検証になる。本番では使わない。
 import pg from "pg";
-import { STALE_RUN_ERROR, type AuditEntry, type ChunkRecord, type DocumentRecord, type IngestStore, type RunSource, type RunStats } from "../../src/lib/ingest/store";
+import { STALE_RUN_ERROR, type AuditEntry, type ChunkRecord, type DocumentRecord, type IngestStore, type RunSource, type RunStats, type SourceStateReader } from "../../src/lib/ingest/store";
 
-export class PgStore implements IngestStore {
+export class PgStore implements IngestStore, SourceStateReader {
   private constructor(private readonly client: pg.Pool) {}
 
   /** 並列取り込み（最大5）に合わせて接続プールを使う。各接続は本番の secret key と同じ service_role で実行 */
@@ -22,6 +22,22 @@ export class PgStore implements IngestStore {
   async getContentHash(sourceKey: string) {
     const r = await this.client.query("select content_hash from public.documents where source_key = $1", [sourceKey]);
     return (r.rows[0]?.content_hash as string | undefined) ?? null;
+  }
+
+  async findOtherByContentHash(contentHash: string, exceptSourceKey: string) {
+    const r = await this.client.query(
+      "select id, source_key from public.documents where content_hash = $1 and source_key <> $2 order by source_key limit 1",
+      [contentHash, exceptSourceKey],
+    );
+    return (r.rows[0] as { id: string; source_key: string } | undefined) ?? null;
+  }
+
+  async listSourceModifiedAt(prefix: string) {
+    const r = await this.client.query(
+      "select source_key, source_modified_at from public.documents where starts_with(source_key, $1) order by source_key",
+      [prefix],
+    );
+    return new Map<string, string | null>(r.rows.map((x) => [x.source_key as string, x.source_modified_at ? new Date(x.source_modified_at).toISOString() : null]));
   }
 
   async replaceDocument(doc: DocumentRecord, chunks: ChunkRecord[]) {

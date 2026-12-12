@@ -21,6 +21,7 @@
     "test:rag-local": "bash scripts/db/test-rag-local.sh",
     "admin:users": "tsx --env-file-if-exists=.env.local scripts/admin-users.mts",
     "test:slack-local": "bash scripts/db/test-slack-local.sh",
+    "test:sharepoint-local": "bash scripts/db/test-sharepoint-local.sh",
     "eval:local": "bash scripts/db/eval-local.sh",
     "test:db:superuser": "bash scripts/db/test-local.sh",
     "test:db:nonsuperuser": "bash scripts/db/test-local-nonsuperuser.sh",

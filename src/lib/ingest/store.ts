@@ -40,6 +40,11 @@ export const STALE_RUN_ERROR = "中断: 完了しないまま終了した実行�
 
 export interface IngestStore {
   getContentHash(sourceKey: string): Promise<string | null>;
+  /**
+   * 同じ内容（content_hash）の文書を、指定した source_key 以外から1件探す（読み取りのみ）。二重登録の防止に使う。
+   * content_hash はファイルの内容・パイプライン版・チャンク設定から作るため、同じファイルなら取り込み元が違っても一致する。
+   */
+  findOtherByContentHash(contentHash: string, exceptSourceKey: string): Promise<{ id: string; source_key: string } | null>;
   /** 文書の upsert と全チャンクの置き換えを1トランザクションで行う（replace_document RPC） */
   replaceDocument(doc: DocumentRecord, chunks: ChunkRecord[]): Promise<string>;
   startRun(trigger: "cron" | "manual" | "cli", source: RunSource): Promise<string>;
@@ -49,6 +54,14 @@ export interface IngestStore {
   /** 同じ取り込み元で「実行中」のまま一定時間以上経過した実行を失敗（中断）扱いにし、件数を返す */
   markStaleRuns(source: RunSource, olderThanMs: number): Promise<number>;
   audit(entry: AuditEntry, channel: "cli" | "cron"): Promise<void>;
+}
+
+/**
+ * 差分取り込み用: 指定した接頭辞の source_key を持つ文書の「取り込み元の更新日時」を読む（読み取りのみ）。
+ * IngestStore とは分ける（既存のローカル取り込み・テスト用ストアに影響させないため）。
+ */
+export interface SourceStateReader {
+  listSourceModifiedAt(sourceKeyPrefix: string): Promise<Map<string, string | null>>;
 }
 
 /** Supabase の応答エラー。HTTP ステータスを保持し、再試行判定に使う（0 = 通信失敗） */
@@ -64,7 +77,7 @@ export class StoreRequestError extends Error {
 
 type SbResult<T> = { data: T; error: { message: string } | null; status: number };
 
-export class SupabaseStore implements IngestStore {
+export class SupabaseStore implements IngestStore, SourceStateReader {
   constructor(
     private readonly sb: SupabaseClient,
     private readonly retry: RetryOptions = {},
@@ -84,6 +97,31 @@ export class SupabaseStore implements IngestStore {
       this.sb.from("documents").select("content_hash").eq("source_key", sourceKey).maybeSingle(),
     );
     return (data as { content_hash: string } | null)?.content_hash ?? null;
+  }
+
+  async findOtherByContentHash(contentHash: string, exceptSourceKey: string) {
+    const data = await this.call("documents 参照失敗", () =>
+      this.sb.from("documents").select("id, source_key").eq("content_hash", contentHash).neq("source_key", exceptSourceKey).order("source_key").limit(1),
+    );
+    return ((data as { id: string; source_key: string }[] | null) ?? [])[0] ?? null;
+  }
+
+  async listSourceModifiedAt(prefix: string) {
+    const out = new Map<string, string | null>();
+    const PAGE = 1000;
+    for (let from = 0; ; from += PAGE) {
+      const data = await this.call("documents 参照失敗", () =>
+        this.sb
+          .from("documents")
+          .select("source_key, source_modified_at")
+          .like("source_key", `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`)
+          .order("source_key")
+          .range(from, from + PAGE - 1),
+      );
+      const rows = (data as { source_key: string; source_modified_at: string | null }[] | null) ?? [];
+      for (const r of rows) out.set(r.source_key, r.source_modified_at);
+      if (rows.length < PAGE) return out;
+    }
   }
 
   // replace_document は文書単位の置き換えなので、再試行しても二重登録にならない

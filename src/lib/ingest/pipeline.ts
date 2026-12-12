@@ -99,11 +99,16 @@ export async function prepareDocument(fileName: string, data: Uint8Array, opts: 
   };
 }
 
-export type FileInput = { name: string; data: Uint8Array; sourceUrl?: string | null; modifiedAt?: string | null };
+/**
+ * 取り込む1ファイル。
+ * sourceKey: documents.source_key に使う一意キー（省略時はファイル名）。SharePoint では「sharepoint:<driveItem id>」とし、
+ *            ファイル名の変更・移動があっても同じ文書として扱う。
+ */
+export type FileInput = { name: string; data: Uint8Array; sourceUrl?: string | null; modifiedAt?: string | null; sourceKey?: string };
 
 export type FileResult =
   | { name: string; status: "ingested"; documentId: string; chunks: number; department: DepartmentCode }
-  | { name: string; status: "skipped"; reason: string }
+  | { name: string; status: "skipped"; reason: string; deferred?: true }
   | { name: string; status: "failed"; code: string; message: string };
 
 /** 教材 Step 3: 同時5リクエスト */
@@ -122,6 +127,11 @@ export type IngestDeps = {
   staleRunMs?: number;
   /** 進捗記録の失敗など、取り込み自体は続ける警告 */
   onWarning?: (message: string) => void;
+  /**
+   * true を返したら、まだ始めていない文書を処理せず「次回に持ち越し」（skipped + deferred）にする。
+   * Cron など実行時間に上限がある環境で、上限の手前で安全に止めるため。処理中の文書は最後まで処理する。
+   */
+  shouldStop?: () => boolean;
 } & PrepareOptions;
 
 /**
@@ -156,7 +166,12 @@ export async function ingestFiles(
   };
 
   try {
-    const results = await mapWithConcurrency(files, concurrency, async (f) => {
+    const results = await mapWithConcurrency(files, concurrency, async (f): Promise<FileResult> => {
+      if (deps.shouldStop?.()) {
+        stats.docs_skipped++;
+        recordProgress();
+        return { name: f.name, status: "skipped", reason: "実行時間の上限に近づいたため次回に持ち越し", deferred: true };
+      }
       const r = await ingestOne(f, runId, channel, deps);
       if (r.status === "ingested") stats.docs_ingested++;
       else if (r.status === "skipped") stats.docs_skipped++;
@@ -181,13 +196,29 @@ async function ingestOne(f: FileInput, runId: string, channel: "cli" | "cron", d
   try {
     const doc = await prepareDocument(f.name, f.data, deps);
     department = doc.header.departmentCode;
+    const sourceKey = f.sourceKey ?? doc.sourceKey;
 
-    if (!deps.force && (await store.getContentHash(doc.sourceKey)) === doc.contentHash) {
+    if (!deps.force && (await store.getContentHash(sourceKey)) === doc.contentHash) {
       await store.audit(
-        { action: "ingest_skip", department_code: department, document_ids: [], metadata: { run_id: runId, source_key: doc.sourceKey } },
+        { action: "ingest_skip", department_code: department, document_ids: [], metadata: { run_id: runId, source_key: sourceKey } },
         channel,
       );
       return { name: f.name, status: "skipped", reason: "内容に変更なし" };
+    }
+
+    // 二重登録の防止: 同じ内容の文書が別の source_key（例: 手元から取り込んだファイル名と SharePoint の ID）で登録済みなら取り込まない
+    const duplicate = await store.findOtherByContentHash(doc.contentHash, sourceKey);
+    if (duplicate) {
+      await store.audit(
+        {
+          action: "ingest_skip",
+          department_code: department,
+          document_ids: [],
+          metadata: { run_id: runId, source_key: sourceKey, reason: "duplicate_content", duplicate_of: duplicate.source_key, duplicate_document_id: duplicate.id },
+        },
+        channel,
+      );
+      return { name: f.name, status: "skipped", reason: `同じ内容の文書が登録済み（${duplicate.source_key}）` };
     }
 
     const vectors = await embedder.embed(doc.chunks.map((c) => c.embeddingText));
@@ -198,7 +229,7 @@ async function ingestOne(f: FileInput, runId: string, channel: "cli" | "cron", d
           department_code: department,
           title: doc.title,
           source_type: doc.sourceType,
-          source_key: doc.sourceKey,
+          source_key: sourceKey,
           source_url: f.sourceUrl ?? null,
           content_hash: doc.contentHash,
           source_modified_at: f.modifiedAt ?? null,
@@ -232,7 +263,7 @@ async function ingestOne(f: FileInput, runId: string, channel: "cli" | "cron", d
         action: "ingest",
         department_code: department,
         document_ids: [documentId],
-        metadata: { run_id: runId, source_key: doc.sourceKey, chunk_count: doc.chunks.length, embedding_model: embedder.model },
+        metadata: { run_id: runId, source_key: sourceKey, chunk_count: doc.chunks.length, embedding_model: embedder.model },
       },
       channel,
     );
@@ -245,7 +276,7 @@ async function ingestOne(f: FileInput, runId: string, channel: "cli" | "cron", d
         action: "ingest_error",
         department_code: department,
         document_ids: [],
-        metadata: { run_id: runId, source_key: f.name, code: e.code, message: e.message },
+        metadata: { run_id: runId, source_key: f.sourceKey ?? f.name, code: e.code, message: e.message },
       },
       channel,
     );

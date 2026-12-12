@@ -7,7 +7,16 @@ import { DEFAULT_CHUNK_OPTIONS } from "./types";
  * 取り込み後の検証（読み取り専用）。
  * 期待値は手元のファイルを prepareDocument（dry-run と同じ処理、API 不使用）で作り、DB の内容と照合する。
  * DB の読み取りは VerifyReader で差し替える（本番: Supabase / ローカル: Docker の Postgres）。
+ *
+ * 確認する取り込み元（source）:
+ *  - local（既定）     : source_key が「sharepoint:」で始まらない文書。手元のファイルとは source_key（ファイル名）で照合。
+ *                        実行履歴は source = 'local' のものだけを見る。SharePoint の文書は対象外（件数だけ表示）
+ *  - sharepoint       : source_key が「sharepoint:」で始まる文書。手元のファイルとは content_hash（内容）で照合し、
+ *                        手元に無い文書は構造の確認（部署の一貫性・文字数と定型文・Embedding・実行履歴・監査ログ）だけを行う。
+ *                        出典 URL・更新日時が入っていることも確認する（C13）。実行履歴は source = 'sharepoint' のものだけを見る
  */
+export const SHAREPOINT_SOURCE_PREFIX = "sharepoint:";
+export type VerifySource = "local" | "sharepoint";
 export type DocRow = {
   id: string;
   source_key: string;
@@ -17,6 +26,8 @@ export type DocRow = {
   chunk_count: number;
   content_hash: string;
   metadata: Record<string, unknown>;
+  source_url?: string | null;
+  source_modified_at?: string | null;
 };
 export type ChunkRow = {
   document_id: string;
@@ -30,6 +41,8 @@ export type ChunkRow = {
 };
 export type RunRow = {
   id: string;
+  /** 取り込み元（'local' | 'sharepoint'）。古い Reader で無い場合は 'local' とみなす */
+  source?: string;
   status: string;
   started_at: string;
   docs_seen: number;
@@ -60,13 +73,16 @@ export { TABLES as VERIFY_ANON_TABLES };
 export async function verifyIngest(
   reader: VerifyReader,
   expected: PreparedDocument[],
-  opts: { expectModel: string; now?: () => number },
+  opts: { expectModel: string; now?: () => number; source?: VerifySource },
 ): Promise<CheckResult[]> {
   const now = opts.now ?? Date.now;
-  const [docs, chunks, runs, audits, anonReadable] = await Promise.all([
+  const source: VerifySource = opts.source ?? "local";
+  const isSp = (key: unknown) => typeof key === "string" && key.startsWith(SHAREPOINT_SOURCE_PREFIX);
+  const inScope = (key: unknown) => (source === "sharepoint" ? isSp(key) : !isSp(key));
+  const [allDocs, allChunks, allRuns, allAudits, anonReadable] = await Promise.all([
     reader.documents(),
     reader.chunks(),
-    reader.runs(20),
+    reader.runs(50),
     reader.ingestAudits(),
     reader.anonReadableTables(),
   ]);
@@ -74,16 +90,41 @@ export async function verifyIngest(
   const check = (id: string, title: string, problems: string[], warnOnly = false) =>
     results.push({ id, title, level: problems.length ? (warnOnly ? "warn" : "fail") : "pass", details: problems });
 
-  const byKey = new Map(docs.map((d) => [d.source_key, d]));
+  // 確認する取り込み元の文書・チャンク・実行履歴・監査ログだけに絞る
+  const docs = allDocs.filter((d) => inScope(d.source_key));
+  const docIds = new Set(docs.map((d) => d.id));
+  const chunks = allChunks.filter((c) => docIds.has(c.document_id));
+  const runs = allRuns.filter((r) => (r.source ?? "local") === source);
+  const audits = allAudits.filter((a) => inScope(a.metadata?.source_key));
+
+  // 照合のキー: local はファイル名（source_key）、sharepoint は内容（content_hash）
+  const docKey = (d: DocRow) => (source === "sharepoint" ? d.content_hash : d.source_key);
+  const fileKey = (e: PreparedDocument) => (source === "sharepoint" ? e.contentHash : e.sourceKey);
+  const byKey = new Map<string, DocRow>();
+  for (const d of docs) if (!byKey.has(docKey(d))) byKey.set(docKey(d), d);
   const chunksByDoc = new Map<string, ChunkRow[]>();
   for (const c of chunks) (chunksByDoc.get(c.document_id) ?? chunksByDoc.set(c.document_id, []).get(c.document_id)!).push(c);
   for (const list of chunksByDoc.values()) list.sort((a, b) => a.chunk_index - b.chunk_index);
-  const found = expected.map((e) => ({ e, d: byKey.get(e.sourceKey) })).filter((x): x is { e: PreparedDocument; d: DocRow } => !!x.d);
+  const found = expected.map((e) => ({ e, d: byKey.get(fileKey(e)) })).filter((x): x is { e: PreparedDocument; d: DocRow } => !!x.d);
 
-  check("C01", `対象文書がすべて存在する（${expected.length}件）`, expected.filter((e) => !byKey.has(e.sourceKey)).map((e) => `${e.sourceKey} がない`));
+  check(
+    "C01",
+    source === "sharepoint" ? `手元のファイルと同じ内容の文書がすべて存在する（${expected.length}件）` : `対象文書がすべて存在する（${expected.length}件）`,
+    expected.filter((e) => !byKey.has(fileKey(e))).map((e) => `${e.sourceKey} がない`),
+  );
 
-  const expectedKeys = new Set(expected.map((e) => e.sourceKey));
-  check("C02", "対象外の文書がない", docs.filter((d) => !expectedKeys.has(d.source_key)).map((d) => `${d.source_key}（部署 ${d.department_code}）`), true);
+  const expectedKeys = new Set(expected.map(fileKey));
+  check(
+    "C02",
+    source === "sharepoint" ? "手元のファイルに無い文書（構造の確認のみ）" : "対象外の文書がない",
+    docs.filter((d) => !expectedKeys.has(docKey(d))).map((d) => `${d.source_key}（部署 ${d.department_code}）`),
+    true,
+  );
+
+  // 手元に無い文書も、部署の一貫性（文書とチャンク）は確認する
+  const unmatchedDeptProblems = docs
+    .filter((d) => !expectedKeys.has(docKey(d)))
+    .flatMap((d) => (chunksByDoc.get(d.id) ?? []).filter((c) => c.department_code !== d.department_code).map((c) => `${d.source_key}#${c.chunk_index}: チャンクの部署 ${c.department_code}`));
 
   check(
     "C03",
@@ -91,7 +132,7 @@ export async function verifyIngest(
     found.flatMap(({ e, d }) => [
       ...(d.department_code !== e.header.departmentCode ? [`${e.sourceKey}: DB=${d.department_code} 期待=${e.header.departmentCode}`] : []),
       ...(chunksByDoc.get(d.id) ?? []).filter((c) => c.department_code !== d.department_code).map((c) => `${e.sourceKey}#${c.chunk_index}: チャンクの部署 ${c.department_code}`),
-    ]),
+    ]).concat(unmatchedDeptProblems),
   );
 
   check(
@@ -180,7 +221,7 @@ export async function verifyIngest(
   const staleRunning = runs.filter((r) => r.status === "running" && now() - Date.parse(r.started_at) > DEFAULT_STALE_RUN_MS);
   check(
     "C10",
-    "最新の取り込み実行が成功し、止まったままの実行がない",
+    `最新の取り込み実行（${source}）が成功し、止まったままの実行がない`,
     [
       ...(!latest ? ["実行履歴がない"] : latest.status !== "succeeded" ? [`最新の実行 ${latest.id} の状態=${latest.status}${latest.error ? `（${latest.error}）` : ""}`] : []),
       ...(latest && latest.docs_failed > 0 ? [`最新の実行で ${latest.docs_failed} 件失敗`] : []),
@@ -201,6 +242,14 @@ export async function verifyIngest(
   );
 
   check("C12", "未認証（Publishable Key）ではどのテーブルも読めない", anonReadable.map((t) => `${t} が読める`));
+
+  if (source === "sharepoint") {
+    check(
+      "C13",
+      "出典 URL と取り込み元の更新日時が入っている",
+      docs.filter((d) => !d.source_url || !d.source_modified_at).map((d) => `${d.source_key}: ${!d.source_url ? "出典 URL なし" : "更新日時なし"}`),
+    );
+  }
 
   return results;
 }

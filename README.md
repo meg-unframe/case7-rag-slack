@@ -10,7 +10,7 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
 | 2. PDF／Word取り込み・セクション単位チャンキング | 抽出・チャンキング・出典/ページ/部署の保持・保存処理 | ✅ 完了（ローカル検証済み、本番: 0003 適用・検証済み） |
 | 3. バッチ取り込み・Embedding生成 | 本番への一括取り込み・1536次元Embedding生成・取り込み後の確認 | ✅ 完了（2026-12-08 本番取り込み: 4文書・20チャンク・失敗0、verify:ingest 12/12） |
 | 4. RLS付き検索・Claudeによる出典付き回答 | ベクトル検索・出典付き回答・該当なし応答・Web詳細検索・監査ログ | 🔧 ローカル実装・検証済み（疑似Claude・ダミーEmbedding）／0004 本番適用済み／本番の回答は外部 AI のキー未設定のため未稼働 |
-| 5. Slackボット連携 | Slack Events API・3秒ルール対応の非同期処理・再送の重複排除 | 🔧 ローカル実装・検証済み（疑似Slack・疑似Claude・ダミーEmbedding）／0005 本番適用済み・Slack アプリ未作成 |
+| 5. Slackボット連携 | Slack Events API・3秒ルール対応の非同期処理・再送の重複排除 | ✅ 完了（2026-12-11 本番で DM・メンション・他部署の遮断・スレッドの会話履歴を確認。3秒 ACK は一部未確定） |
 | 6. Recall@5（80％以上）・権限検証 | CSV全12問・Recall@5・他部署非表示・根拠なし回答なし | ✅ 完了（2026-12-08 段階B: Recall@5 100%・1位正解率 100%・該当なし 8/8・情報漏洩 0/56、本番で回答・出典・他部署の遮断を確認） |
 | 7. 本番デプロイ | Vercel へのデプロイ | 🔧 段階1（本番 DB を最新化）・段階2（利用回数の制限、0006 本番適用済み）完了／段階3: GitHub（非公開）へ push、Vercel へデプロイ済み（外部 AI・Slack の環境変数は未設定） |
 
@@ -32,8 +32,8 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
 | 該当文書がない場合の適切な回答 | 4（実装）／6（検証） | ✅ 段階B3 で 8/8（しきい値 0.30。類似度だけでは分離できず、出典なしの判定が有効に働くことを確認） |
 | Slackの3秒ルールに対応した非同期処理 | 5 | 🔧 署名検証・重複防止・ACK 後に after() で処理（ローカル検証済み） |
 | 監査ログの記録 | 基盤=1、取り込み=2、検索・回答=4（Slack 経路は5） | 🔧 検索と検索ログは同一トランザクション、回答ログ保存失敗時は回答しない（ローカル検証済み） |
-| 定期取り込みとCron設定 | **未確定** | ⏳ |
-| SharePoint連携 | **未確定** | ⏳（`documents.source_url` / `source_modified_at` のみ用意済み） |
+| 定期取り込みとCron設定 | MVP（2026-12-11 方針確認。月1回） | 🔧 受け口 `/api/cron/ingest` をローカル実装・検証済み／**本番未確認**（スケジュール・`CRON_SECRET` 未設定） |
+| SharePoint連携 | MVP（2026-12-11 方針確認） | 🔧 差分取り込みを疑似 Graph でローカル実装・検証済み／**本物のテナントでは未検証**（環境未確定） |
 | 機密文書管理（管理画面からの機密扱い変更） | **未確定** | ⏳ 閲覧権限は未確定（下記「機密文書ガバナンス」） |
 | ハード削除（文書・チャンク削除、SharePoint元ファイル削除、監査ログの redact） | **未確定** | ⏳ |
 | 監査ログの確認（`query_logs`）・月次レポート（Cron） | **未確定** | ⏳ |
@@ -83,6 +83,7 @@ Next.js / TypeScript / Supabase(pgvector) / Claude API / Slack Events API / Verc
   DB と12項目を照合する: C01 文書の存在 / C02 対象外の文書（警告） / C03 部署 / C04 チャンク数 / C05 content_hash・見出し・本文 / C06 ページ番号 /
   C07 800文字以下・定型文なし / C08 機密度・客先・作成年・モデル・パイプライン版 / C09 1536次元・正規化・重複なし / C10 最新の実行が成功・止まった実行なし /
   C11 取り込みの監査ログ / C12 未認証で読めないこと。本番は select（GET）のみ、ローカルは読み取り専用接続。失敗があれば終了コード1。
+  `--source local`（既定）は手元から取り込んだ文書だけ、`--source sharepoint` は SharePoint の文書を内容（content_hash）で照合し、C13 出典 URL・更新日時も確認する。
 
 ### 教材との差異（記録）
 
@@ -170,6 +171,78 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
   （利用回数の制限 `RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY`）を削除し、コードの初期値（5 / 100）を使うことで解消。
   `RAG_*` は省略可能だが、登録した場合は半角の数値のみ有効（空の値・全角・単位付きは設定エラー。`RAG_MATCH_THRESHOLD` の空の値は 0 になる点に注意）
 
+### Slack の本番動作確認（2026-12-11）
+
+案件7専用の Slack アプリ（既存の案件5のアプリとは別）を作成し、本番に接続して確認した。テスト用チャンネルはプライベートで新規作成し、案件7のボットだけを招待。
+
+| 確認 | 結果 | 状態 |
+|---|---|---|
+| DM での回答（出典付き） | 成功 | ✅ 確認済み |
+| チャンネルでのメンション（チャンネルには「DM で送りました」だけ、回答本文は DM のみ） | 成功 | ✅ 確認済み |
+| 他部署へのアクセス制御（IT 所属の利用者が他部署の文書について質問 → 検索0件で「該当なし」） | 成功 | ✅ 確認済み |
+| スレッド内の会話履歴（監査ログで `history_turns` が 2 → 4 と引き継がれることを確認） | 成功 | ✅ 確認済み |
+| メンションへの HTTP 応答時間（Vercel のログ） | 2.7秒（関数全体 9.82秒。回答は応答後に `after()` で処理） | ✅ 3秒以内 |
+| 直近30分の `POST /api/slack/events` | 11件すべて HTTP 200、Warning・Error・Fatal 0件 | ✅ |
+| 全リクエストの応答時間・Slack の再送の有無 | DB の記録では送信から受付まで 0.9〜3.3秒（Slack 側の送出時間を含む上限値） | ⏳ **未確定**（再送があっても重複排除で二重処理はしない） |
+
+- 文書に答えが無い追加質問（例: 文書に記載のない「要因」）は、検索は行われるが Claude が出典を付けられず「該当なし」になる（設計どおり。ログで確認）。
+- 改善候補（未実施）: 回答で数値が何を指すか省略されることがある。指示を変える場合は段階B3 の評価をやり直す。
+
+### SharePoint 連携・月次 Cron（2026-12-11〜12、ローカル実装・検証。**本番未確認**）
+
+**実装済み（ローカル検証済み）**
+- **Cron の受け口** `GET /api/cron/ingest`（`src/app/api/cron/ingest/route.ts`、`src/lib/cron/`）:
+  `CRON_SECRET` が無い・16文字未満なら 503、`Authorization: Bearer` が違えば 401（定数時間で比較）、必要な設定（Supabase・Embedding・SharePoint・定型文のパターン）が無ければ 503。
+  応答は件数のみ（文書名・本文・設定値は返さない）。関数の上限 300 秒、新しい処理を始めるのは 240 秒まで（残りは次回に持ち越し）。
+- **Microsoft Graph クライアント**（`src/lib/sharepoint/graph.ts`、読み取りのみ）: クライアント資格情報でトークン取得、`root/delta` をページ送りで全件取得、ファイルの中身の取得。
+  429・5xx・通信エラーは既存の 1秒・2秒・4秒の再試行（Retry-After 優先）。次ページの URL が Graph 以外ならトークンを送らずに停止。
+- **差分取り込み**（`src/lib/sharepoint/sync.ts`）: 対象フォルダ（`SHAREPOINT_FOLDER_PATH`、省略時はドライブ全体）の .pdf / .docx のうち、
+  DB の更新日時と違うものだけをダウンロードし、既存の取り込み処理（`ingestFiles`）に渡す。`source_key` は `sharepoint:<driveItem id>`（名前の変更・移動でも同じ文書）、
+  出典 URL と更新日時を保存。部署は既存どおり文書冒頭の「部署: ○○」のみ（推測しない）。SharePoint から消えたファイルは件数を報告するだけで DB からは削除しない。
+- **二重登録の防止**: 同じ内容（`content_hash`）の文書が別の `source_key` で登録済みならスキップ（Embedding の前に判定）。監査ログに `duplicate_of` を残す。
+  手元から取り込んだ文書 ⇔ SharePoint、SharePoint 内の同じファイル2つ、のいずれも防ぐ。同じ `source_key` の再取り込み（内容の変更・`--force`）は従来どおり。
+- **定型文の除外（Vercel 用）**: 照合パターンを環境変数 `INGEST_BOILERPLATE_PATTERNS`（正規表現の文字列の JSON 配列）から読む（環境変数 → ローカルの設定ファイル → なし）。
+  パターンが無い・読めない場合、Cron の取り込みは 503（設定未完了 `boilerplate`）で止まる。パターンの文言は GitHub に置かない（D5-B）。
+- **verify:ingest `--source local|sharepoint`**（上記フェーズ3の説明を参照）。
+- RLS・検索の関数・権限・マイグレーションは変更していない。
+
+**ローカルテストの結果（2026-12-12）**
+
+| テスト | 成功 | 失敗 |
+|---|---|---|
+| `npm test`（単体テスト。Graph 6・差分取り込み 12・Cron 7・二重登録 4・定型文 3・Cron の設定 2・verify の `--source` 4 などを含む） | 262 | 0 |
+| `npm run test:sharepoint-local`（疑似 Graph・Docker DB で Cron の受け口から取り込みまで） | 12 | 0 |
+| `npm run test:db`（RLS・権限・Slack・利用回数の制限、superuser / 非 superuser） | すべて | 0 |
+| `npm run test:ingest-local`（verify-ingest 12項目。改ざん検出の意図的な失敗1件を含む） | すべて | 0 |
+| `npm run test:rag-local` / `npm run test:slack-local` | 10 / 9 | 0 |
+| `npm run eval:local`（情報漏洩） | 0件 / 56件 | — |
+| typecheck・lint・build（警告） | 0件 | 0 |
+
+`test:sharepoint-local` で確認した内容: 秘密の値の誤りは 401、初回取り込み（手元から取り込み済みと同じ内容の1件は二重登録しない）、verify:ingest の両モード、
+既存の取り込み分に影響しない、IT 所属の利用者には IT の文書だけ・未認証は参照権限なし、変更なしはダウンロードしない、日時だけの変更は取り込み直さない、
+内容の変更は同じ文書を置き換え部署もチャンクごと追随、削除は報告のみ、時間切れは次回に持ち越し、実行履歴がすべて完了。
+
+**既知の制約**
+- 重複としてスキップしたファイルは DB に更新日時が残らないため、毎回ダウンロードし直す（Embedding はしないので費用はかからない）。
+- SharePoint 側で内容を更新すると、手元から取り込んだ古い版と新しい版の両方が残る（既存文書のキーの付け替え、または運用で寄せる方針は未決定）。
+- 変更の判定は毎回ドライブ全体の一覧を取得して行う（delta のトークンは保存しない）。月1回の実行を前提とした規模。
+- `content_hash` に索引はない（現在の件数では問題ない）。
+- Vercel Hobby の関数の上限（300秒）と Cron の実行時刻の精度は、Vercel の最新のドキュメントで要確認。
+
+**本番環境での未確認項目**
+- 本物の Microsoft 365 テナントでの Graph への接続（トークン取得・一覧・ダウンロード）。
+- Vercel 上での Cron の実行（スケジュール未設定）と、関数の実行時間。
+- 本番 DB への SharePoint からの取り込みと `verify:ingest --source sharepoint`。
+- Vercel 上での定型文の除外（`INGEST_BOILERPLATE_PATTERNS`）。
+
+**残りの設定手順（順番）**
+1. 決定: SharePoint のテスト環境（S1）、取り込む場所（S3）、配布 PDF を Microsoft に置いてよいか（S4、外部送信の承認）、部署の決め方（S6）、削除の扱い（S7）、Cron の日時（C2、月1回）。
+2. Microsoft Entra ID にアプリを登録（読み取りのみの権限、管理者の同意）し、クライアントシークレットを発行（S2）。
+3. Vercel の Production に `CRON_SECRET`（16文字以上）、`MS_TENANT_ID` / `MS_CLIENT_ID` / `MS_CLIENT_SECRET`、`SHAREPOINT_SITE_ID` / `SHAREPOINT_DRIVE_ID`（必要なら `SHAREPOINT_FOLDER_PATH`）、
+   `INGEST_BOILERPLATE_PATTERNS` を設定（C5。Sensitive、Preview には設定しない）。
+4. `vercel.json` に `crons`（月1回）を追加してデプロイ。
+5. 本番で受け口を手動で1回実行し、応答の件数・Vercel のログ・`npm run verify:ingest -- --target prod --source sharepoint` を確認。
+
 ### フェーズ7 段階2: 利用回数の制限（2026-12-06、ローカル検証）
 
 - **上限**: 1人あたり 1分間に5回・1日に100回（`RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY` で変更可能）。Web と Slack の両方に適用し、
@@ -238,9 +311,10 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 **フェーズ5: Slackボット連携**
 - [x] ローカル実装・検証（疑似Slack・疑似Claude・ダミーEmbedding）
 - [x] 0005 の本番適用と適用後の確認（2026-12-06、49 項目 OK）
-- [ ] Slack アプリ作成（スコープ: `app_mentions:read`、`chat:write`、`im:history`、`im:write`。イベント: `app_mention`、`message.im`）と `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` の設定
-- [ ] Slack から届く公開 URL（Vercel のプレビュー環境またはフェーズ7のデプロイ）での疎通確認（URL 確認・3秒以内の ACK・after() の実行時間）
-- [ ] Slack 利用者の部署登録（`npm run admin:users -- add-slack` / `link-slack`）
+- [x] 案件7専用の Slack アプリ作成（スコープ: `app_mentions:read`、`chat:write`、`im:history`、`im:write`。イベント: `app_mention`、`message.im`）と `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` の設定（`.env.local`・Vercel Production）
+- [x] 本番 URL での疎通確認（URL 確認・DM・メンション・他部署の遮断・スレッドの会話履歴、2026-12-11）。メンションの HTTP 応答 2.7秒
+- [ ] 全リクエストの応答時間と Slack の再送の有無の確認（未確定。必要なら再送番号をログに出す改善を検討）
+- [x] Slack 利用者の部署登録（テストユーザーに Slack のメンバー ID を紐付け。SQL Editor で実行）
 - [ ] 会話履歴の30日削除を定期実行にするか（現在は処理のたびに削除。利用がない期間は削除されない）
 
 **フェーズ6: Recall@5（80％以上）・権限検証**
@@ -267,9 +341,13 @@ EVAL_EMBEDDER=openai npm run eval:local -- --embedder openai --claude real --con
 - [x] Supabase の secret key を再発行し、旧キーを削除（2026-12-08。`.env.local`・Vercel を更新、`check:env` で接続確認）
 - [x] 本番での AI 回答・出典表示と他部署へのアクセス制御の確認（2026-12-08）
 
+**SharePoint連携・月次 Cron（MVP。詳細は上記「SharePoint 連携・月次 Cron」）**
+- [x] Cron の受け口・実行時間の対策・Graph クライアント・差分取り込み・二重登録の防止・定型文パターンの環境変数・verify:ingest `--source`（ローカル実装・検証）
+- [ ] 決定事項（S1・S3・S4・S6・S7・C2）
+- [ ] Entra ID のアプリ登録と Vercel の環境変数（S2・C5）、`vercel.json` の `crons`
+- [ ] 本物のテナント・本番での確認
+
 **対応フェーズ未確定（教材の要件として管理）**
-- [ ] SharePoint連携（読み取り権限・差分取り込み）
-- [ ] 定期取り込みと Cron 設定（`CRON_SECRET`）
 - [ ] 機密文書管理（管理画面からの機密扱い変更）と、機密文書の閲覧権限
 - [ ] ハード削除と監査ログの redact
 - [ ] 監査ログ確認（`query_logs`）と月次レポート（Cron）
@@ -314,8 +392,8 @@ GitHub 連携（`meg-unframe/case7-rag-slack` の `main`）からだけデプロ
 | `SUPABASE_SECRET_KEY` | 設定する（Sensitive） | サーバーのみ |
 | `RAG_RATE_LIMIT_PER_MINUTE` / `RAG_RATE_LIMIT_PER_DAY` | 設定しない（コードの初期値 5 / 100 を使う） | 登録する場合は半角の整数のみ（空の値・全角・単位付きは `/api/ask` が 503 になる） |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | 設定しない（承認後の 2026-12-08 に設定済み、Sensitive） | 未設定の間 `/api/ask` は 503（`not_configured`）、Slack は DM で「設定未完了」を案内 |
-| `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` | 設定しない | Slack アプリの設定と合わせて後で。未設定の間 `/api/slack/events` は 503 |
-| SharePoint・`CRON_SECRET`・`INGEST_*` | 設定しない | Vercel では使わない（取り込みはローカルの CLI） |
+| `SLACK_SIGNING_SECRET` / `SLACK_BOT_TOKEN` | 設定しない（2026-12-11 に設定済み、Sensitive） | 未設定の間 `/api/slack/events` は 503 |
+| `CRON_SECRET`・`MS_*`・`SHAREPOINT_*`・`INGEST_BOILERPLATE_PATTERNS` | 設定しない（**未設定**） | SharePoint 連携・Cron を本番で使うときに設定。未設定の間 `/api/cron/ingest` は 503 |
 
 デプロイ後の確認（読み取りのみ）:
 1. ログイン画面が表示される。未ログインで検索画面・`/api/ask` を開くとログインへ誘導または 401
@@ -395,6 +473,7 @@ npm run test:db           # Docker の pgvector で マイグレーション + R
 npm run test:ingest-local # サンプル PDF 4件を Docker DB にダミー Embedding で取り込み・再開・verify-ingest を検証（API 費用なし）
 npm run test:rag-local    # 検索 → 出典付き要約（疑似 Claude）→ 監査ログを Docker DB で検証（API 費用なし）
 npm run test:slack-local  # Slack イベント → ACK → 非同期処理 → 監査ログ・会話履歴を Docker DB で検証（疑似 Slack）
+npm run test:sharepoint-local # Cron の受け口 → SharePoint 差分取り込み → verify:ingest を Docker DB で検証（疑似 Graph・ダミー Embedding）
 npm run eval:local        # フェーズ6 精度検証（既定は外部 API なし。レポートは reports/）
 # 利用回数の制限: test:db（rate_limit_test、superuser / 非 superuser）と test:rag-local（同時リクエスト）で検証
 npm run typecheck

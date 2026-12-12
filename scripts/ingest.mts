@@ -132,7 +132,7 @@ try {
   if (staleRunsMarked) console.log(`⚠ 前回の未完了の実行 ${staleRunsMarked} 件を中断として記録しました（完了済みの文書はスキップされます）`);
   for (const r of results) {
     if (r.status === "ingested") console.log(`✓ ${r.name}  部署=${r.department} チャンク=${r.chunks}`);
-    else if (r.status === "skipped") console.log(`- ${r.name}  スキップ（${r.reason}）`);
+    else if (r.status === "skipped") console.log(`- ${r.name}  ${r.deferred ? "次回に持ち越し" : "スキップ"}（${r.reason}）`);
     else console.log(`✗ ${r.name}  [${r.code}] ${r.message}`);
   }
   console.log(
